@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Datasets & large generated image folders (~27.9 GB)
+data/raw/train_images/
+data/augmented/
+data/processed/
+*.zip
+*.tar.gz
+
+# Model weights (large binaries; use Git LFS or Google Drive if needed)
+models/saved_models/*.h5
+models/saved_models/*.keras
+models/saved_models/*.weights.h5
+*.pt
+*.pth
+*.onnx
+
+# TensorBoard logs
+logs/
+
+# Secrets & API credentials
+.env
+kaggle.json
+access_token
+*.pem
+*.key
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
