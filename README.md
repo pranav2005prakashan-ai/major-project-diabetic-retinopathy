@@ -52,14 +52,11 @@ Place `train.csv` in `data/raw/` and all `.png` images in `data/raw/train_images
 
 ### 3. Train the Model
 ```bash
-# Train with EfficientNetB3 (recommended)
+# Recommended v2 pipeline (bug-fixed [0,255] EfficientNetB3 + cosine decay + TTA)
+python src/train_v2.py
+
+# Legacy/generic multi-backbone script
 python src/train.py --model efficientnet --phase1_epochs 20 --phase2_epochs 15
-
-# Or use ResNet50
-python src/train.py --model resnet
-
-# Or use VGG16
-python src/train.py --model vgg16
 ```
 
 ### 4. Evaluate
@@ -106,22 +103,33 @@ Dense(5, Softmax)  ← No DR / Mild / Moderate / Severe / Proliferative
 
 ---
 
-## 📊 Expected Results
+## 📊 Actual Results (Held-Out APTOS 2019 Test Split, `n = 586`)
 
-| Metric | Target |
-|--------|--------|
-| Test Accuracy | > 85% |
-| Quadratic Weighted Kappa | > 0.85 |
-| Macro AUC-ROC | > 0.92 |
+After fixing two critical bugs in the v1 pipeline — (1) passing `[0, 255]` `float32` inputs to match EfficientNetB3's built-in `Rescaling(1./255)` layer instead of double-scaling to `[0, 1]`, and (2) unfreezing top backbone layers directly on flat models during Phase 2 fine-tuning — test metrics improved dramatically:
+
+| Metric | v1 Baseline (Bugged `[0,1]`) | v2 (Fixed `[0,255]`, Standard) | v2 (+ 5-View TTA) |
+|--------|:----------------------------:|:------------------------------:|:-----------------:|
+| **Test Accuracy** | 52.64% | 81.06% | **81.74%** |
+| **Quadratic Weighted Kappa (QWK)** | 0.1403 | 0.8883 | **0.8974** |
+| **Macro AUC-ROC (OvR)** | 0.7506 | 0.9369 | **0.9453** |
+
+### Per-Class Performance (EfficientNetB3 v2 + 5-View TTA)
+
+| Class | Precision | Recall | F1-Score | Support |
+|-------|:---------:|:------:|:--------:|:-------:|
+| **No DR (0)** | 0.9618 | 0.9685 | 0.9652 | 286 |
+| **Mild (1)** | 0.5769 | 0.5000 | 0.5357 | 60 |
+| **Moderate (2)** | 0.7500 | 0.8519 | 0.7977 | 162 |
+| **Severe (3)** | 0.4333 | 0.4194 | 0.4262 | 31 |
+| **Proliferative (4)** | 0.6562 | 0.4468 | 0.5316 | 47 |
+
+Evaluation artifacts are saved in `models/evaluation/` (`confusion_matrix.png`, `roc_curves.png`, `per_class_metrics.png`, `training_history.png`, `gradcam_sample.png`, `metrics_v2.json`).
 
 ---
 
-## 🔬 Preprocessing: Ben Graham Method
-Retinal images undergo:
-1. **Circle crop** — remove black borders
-2. **Ben Graham enhancement** — Gaussian blur subtraction for local contrast
-3. **Resize** — 224×224 pixels
-4. **Normalization** — [0.0, 1.0]
+## 🔬 Preprocessing
+- **Active v2 pipeline (`cropped_rgb`):** Circle border crop (`tol=7`) → resize to `224×224` → `[0, 255]` `float32` (matches EfficientNetB3's built-in `Rescaling(1./255)` layer; outperformed Ben Graham on the frozen-backbone probe: `81.23%` / `0.8936` QWK vs `79.18%` / `0.8441` QWK).
+- **Ben Graham contrast preview / legacy v1:** Gaussian blur subtraction (`4·I − 4·GaussianBlur + 128`) with circular edge mask, shown in the app's Contrast Preview panel and available via `apply_ben_graham=True`.
 
 ---
 
