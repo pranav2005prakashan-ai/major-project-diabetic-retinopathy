@@ -703,31 +703,49 @@ def unfreeze_top_layers(
     tf.keras.Model
         Re-compiled model ready for fine-tuning.
     """
+    # Find backbone layers: handle both nested sub-model AND flattened/loaded .h5 models
     base_model = None
     for layer in model.layers:
         if isinstance(layer, tf.keras.Model):
             base_model = layer
             break
 
-    if base_model is None:
-        print("[WARN] Could not find nested base model layer. Skipping unfreeze.")
-        return model
-
-    base_model.trainable = True
-
-    # Freeze earlier layers, unfreeze the final num_layers
-    if num_layers > 0 and len(base_model.layers) > num_layers:
-        for layer in base_model.layers[:-num_layers]:
-            layer.trainable = False
-        for layer in base_model.layers[-num_layers:]:
-            # Keep batch norm layers in inference mode for stability
-            if isinstance(layer, layers.BatchNormalization):
-                layer.trainable = False
-            else:
-                layer.trainable = True
+    if base_model is not None:
+        base_model.trainable = True
+        target_layers = base_model.layers
     else:
-        for layer in base_model.layers:
-            layer.trainable = True
+        # Flattened model (e.g., built via functional API or loaded from .h5):
+        # exclude the custom classification head layers
+        head_names = {
+            "head_gap", "head_bn", "head_dense_512", "head_dropout_1",
+            "head_dense_256", "head_dropout_2", "dr_predictions",
+        }
+        target_layers = [
+            l for l in model.layers
+            if l.name not in head_names
+            and not isinstance(l, (layers.InputLayer, layers.GlobalAveragePooling2D))
+        ]
+        # Stop before the classification head if names were auto-generated
+        gap_idx = next(
+            (i for i, l in enumerate(model.layers) if isinstance(l, layers.GlobalAveragePooling2D)),
+            len(model.layers)
+        )
+        if gap_idx < len(model.layers):
+            target_layers = [
+                l for l in model.layers[:gap_idx]
+                if not isinstance(l, layers.InputLayer)
+            ]
+
+    # Freeze earlier layers, unfreeze the final num_layers (keep BN & preprocessing frozen)
+    frozen_types = (layers.BatchNormalization, layers.Rescaling, layers.Normalization)
+    if num_layers > 0 and len(target_layers) > num_layers:
+        for layer in target_layers[:-num_layers]:
+            layer.trainable = False
+        for layer in target_layers[-num_layers:]:
+            layer.trainable = not isinstance(layer, frozen_types)
+    else:
+        for layer in target_layers:
+            layer.trainable = not isinstance(layer, frozen_types)
 
     # Re-compile model with fine-tuning hyperparameters
     model = _compile_model(
@@ -739,10 +757,10 @@ def unfreeze_top_layers(
         num_classes=NUM_CLASSES
     )
 
-    trainable_count = sum(1 for layer in model.layers if layer.trainable)
-    base_trainable = sum(1 for layer in base_model.layers if layer.trainable)
+    base_trainable = sum(1 for layer in target_layers if layer.trainable)
     print(
-        f"[FINE-TUNE] Base model unfrozen: {base_trainable} backbone layers trainable. "
+        f"[FINE-TUNE] Backbone unfrozen ({'nested' if base_model else 'flat'}): "
+        f"{base_trainable} backbone layers trainable. "
         f"Fine-tuning LR set to {learning_rate:.1e}."
     )
     return model

@@ -1,0 +1,98 @@
+{
+  "model_file": "models/saved_models/efficientnet_v2_best.h5",
+  "architecture": "EfficientNetB3",
+  "preprocessing": "cropped_rgb",
+  "input_scale": "[0, 255]",
+  "image_size": 224,
+  "test_size": 586,
+  "standard": {
+    "accuracy": 0.810580204778157,
+    "qwk": 0.8883260523540825,
+    "macro_auc": 0.9369460310015546
+  },
+  "tta_5x": {
+    "accuracy": 0.8174061433447098,
+    "qwk": 0.8973658776342599,
+    "macro_auc": 0.9453288082460478
+  },
+  "best_mode": "tta_5x",
+  "per_class": [
+    {
+      "class": "No DR (0)",
+      "precision": 0.9618055555555556,
+      "recall": 0.9685314685314685,
+      "f1": 0.9651567944250871,
+      "support": 286
+    },
+    {
+      "class": "Mild (1)",
+      "precision": 0.5769230769230769,
+      "recall": 0.5,
+      "f1": 0.5357142857142857,
+      "support": 60
+    },
+    {
+      "class": "Moderate (2)",
+      "precision": 0.75,
+      "recall": 0.8518518518518519,
+      "f1": 0.7976878612716763,
+      "support": 162
+    },
+    {
+      "class": "Severe (3)",
+      "precision": 0.43333333333333335,
+      "recall": 0.41935483870967744,
+      "f1": 0.4262295081967213,
+      "support": 31
+    },
+    {
+      "class": "Proliferative (4)",
+      "precision": 0.65625,
+      "recall": 0.44680851063829785,
+      "f1": 0.5316455696202531,
+      "support": 47
+    }
+  ],
+  "confusion_matrix": [
+    [
+      277,
+      8,
+      1,
+      0,
+      0
+    ],
+    [
+      10,
+      30,
+      19,
+      0,
+      1
+    ],
+    [
+      1,
+      12,
+      138,
+      4,
+      7
+    ],
+    [
+      0,
+      0,
+      15,
+      13,
+      3
+    ],
+    [
+      0,
+      2,
+      11,
+      13,
+      21
+    ]
+  ],
+  "baseline_v1": {
+    "accuracy": 0.5264,
+    "qwk": 0.1403,
+    "macro_auc": 0.7506
+  }
+}

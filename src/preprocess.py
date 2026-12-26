@@ -27,41 +27,52 @@ RANDOM_SEED = 42
 # ─────────────────────────────────────────────
 # Ben Graham Preprocessing (circle crop + CLAHE)
 # ─────────────────────────────────────────────
-def ben_graham_preprocessing(image: np.ndarray, sigmaX: int = 10) -> np.ndarray:
+def ben_graham_preprocessing(image: np.ndarray, sigmaX: int = 10, is_bgr: bool = True) -> np.ndarray:
     """
     Apply Ben Graham's retinal image preprocessing:
+    - Convert BGR to RGB (if is_bgr=True)
     - Gaussian blur subtraction to enhance local contrast
-    - Circle-crop to remove black borders
+    - Apply circular mask to suppress grey background ring artifacts
 
     Parameters
     ----------
-    image   : BGR image array from cv2.imread
+    image   : Input image array (H x W x 3, uint8)
     sigmaX  : Gaussian kernel sigma (default 10)
+    is_bgr  : True when image comes from cv2.imread (default True)
 
     Returns
     -------
     Preprocessed image (RGB, uint8)
     """
-    # Convert to RGB
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    if is_bgr:
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
-    # Gaussian blur and blend
-    image = cv2.addWeighted(
+    # Gaussian blur and weighted subtraction to equalize uneven lighting
+    enhanced = cv2.addWeighted(
         image, 4,
         cv2.GaussianBlur(image, (0, 0), sigmaX), -4,
         128
     )
-    return image
+
+    # Suppress outer background ring so border artifacts do not confuse the CNN
+    h, w = enhanced.shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    radius = int(min(h, w) * 0.48)
+    cv2.circle(mask, (w // 2, h // 2), radius, 1, thickness=-1)
+    # Keep pixels where either the original fundus was non-dark OR inside circle
+    enhanced = enhanced * mask[..., np.newaxis]
+    return enhanced
 
 
-def crop_image_from_gray(img: np.ndarray, tol: int = 7) -> np.ndarray:
+def crop_image_from_gray(img: np.ndarray, tol: int = 7, is_bgr: bool = True) -> np.ndarray:
     """
     Crop the black border from a retinal fundus image.
 
     Parameters
     ----------
-    img : numpy image array (H x W x C) or (H x W)
-    tol : pixel value tolerance threshold
+    img    : numpy image array (H x W x C) or (H x W)
+    tol    : pixel value tolerance threshold
+    is_bgr : True when image is BGR (from cv2.imread), False when RGB
 
     Returns
     -------
@@ -69,16 +80,22 @@ def crop_image_from_gray(img: np.ndarray, tol: int = 7) -> np.ndarray:
     """
     if img.ndim == 2:
         mask = img > tol
+        if not mask.any():
+            return img
         return img[np.ix_(mask.any(1), mask.any(0))]
     elif img.ndim == 3:
-        gray_img = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+        code = cv2.COLOR_BGR2GRAY if is_bgr else cv2.COLOR_RGB2GRAY
+        gray_img = cv2.cvtColor(img, code)
         mask = gray_img > tol
-        check_shape = img[:, :, 0][np.ix_(mask.any(1), mask.any(0))].shape[0]
-        if check_shape == 0:
+        if not mask.any():
             return img
-        img1 = img[:, :, 0][np.ix_(mask.any(1), mask.any(0))]
-        img2 = img[:, :, 1][np.ix_(mask.any(1), mask.any(0))]
-        img3 = img[:, :, 2][np.ix_(mask.any(1), mask.any(0))]
+        row_mask = mask.any(1)
+        col_mask = mask.any(0)
+        if not row_mask.any() or not col_mask.any():
+            return img
+        img1 = img[:, :, 0][np.ix_(row_mask, col_mask)]
+        img2 = img[:, :, 1][np.ix_(row_mask, col_mask)]
+        img3 = img[:, :, 2][np.ix_(row_mask, col_mask)]
         img = np.stack([img1, img2, img3], axis=-1)
     return img
 
@@ -86,34 +103,46 @@ def crop_image_from_gray(img: np.ndarray, tol: int = 7) -> np.ndarray:
 def load_and_preprocess_image(
     image_path: str,
     img_size: int = IMAGE_SIZE,
-    apply_ben_graham: bool = True
+    apply_ben_graham: bool = True,
+    normalize: bool = False
 ) -> np.ndarray:
     """
     Load a single retinal image, apply preprocessing, and resize.
 
+    IMPORTANT: Keras EfficientNetB3/B4/B5 models include an internal
+    Rescaling(1./255) layer and expect inputs in [0, 255] float32.
+    Set normalize=False (default) for EfficientNet, or normalize=True
+    for models without built-in rescaling / matplotlib display.
+
     Parameters
     ----------
-    image_path      : Path to the .png / .jpg image
-    img_size        : Target square size (default 224)
-    apply_ben_graham: Apply Ben Graham preprocessing (default True)
+    image_path       : Path to the .png / .jpg image
+    img_size         : Target square size (default 224)
+    apply_ben_graham : Apply Ben Graham preprocessing (default True)
+    normalize        : If True, scale to [0, 1]. If False, keep [0, 255].
 
     Returns
     -------
-    Preprocessed image as float32 array, normalized to [0, 1]
+    Preprocessed image as float32 array
     """
-    img = cv2.imread(image_path)
-    if img is None:
+    if not os.path.exists(image_path):
         raise FileNotFoundError(f"Image not found: {image_path}")
 
-    img = crop_image_from_gray(img)
+    img = cv2.imread(image_path)
+    if img is None:
+        raise ValueError(f"Invalid or corrupted image file: {image_path}")
+
+    img = crop_image_from_gray(img, is_bgr=True)
     img = cv2.resize(img, (img_size, img_size))
 
     if apply_ben_graham:
-        img = ben_graham_preprocessing(img)
+        img = ben_graham_preprocessing(img, is_bgr=True)
     else:
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
-    img = img.astype(np.float32) / 255.0
+    img = img.astype(np.float32)
+    if normalize:
+        img = img / 255.0
     return img
 
 

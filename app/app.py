@@ -984,10 +984,13 @@ def load_trained_model(path):
 # ─────────────────────────────────────────────────────────────────
 # Preprocess Helper (Supports uploaded files, PIL Images, numpy arrays)
 # ─────────────────────────────────────────────────────────────────
-def preprocess_image_input(img_input):
+def preprocess_image_input(img_input, use_v2: bool = True):
     """
-    Process fundus image input: circular crop, resize to 224x224,
-    apply Ben Graham local contrast enhancement, and scale to [0, 1].
+    Process fundus image input: circular border crop, resize to 224x224.
+    - When use_v2=True (efficientnet_v2_best.h5): passes clean cropped RGB
+      in [0, 255] float32 (matching EfficientNetB3's built-in Rescaling layer).
+    - When use_v2=False (legacy v1 model): applies Ben Graham enhancement in [0, 1].
+    Also returns a preprocessed visualization image (uint8/float [0,1]) and quality dict.
     """
     if isinstance(img_input, np.ndarray):
         img_np = img_input
@@ -998,16 +1001,24 @@ def preprocess_image_input(img_input):
         img_np  = np.array(pil_img)
 
     img_bgr = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
-    img_cropped = crop_image_from_gray(img_bgr)
+    img_cropped = crop_image_from_gray(img_bgr, is_bgr=True)
     if img_cropped.size == 0 or img_cropped.shape[0] < 10 or img_cropped.shape[1] < 10:
         img_cropped = img_bgr
 
-    img_resized  = cv2.resize(img_cropped, (IMAGE_SIZE, IMAGE_SIZE))
-    img_enhanced = ben_graham_preprocessing(img_resized)
-    original     = cv2.resize(img_np, (IMAGE_SIZE, IMAGE_SIZE))
-    img_float    = img_enhanced.astype(np.float32) / 255.0
-    img_batch    = np.expand_dims(img_float, axis=0)
-    return img_batch, original, img_float
+    img_resized_bgr = cv2.resize(img_cropped, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_AREA)
+    cropped_rgb = cv2.cvtColor(img_resized_bgr, cv2.COLOR_BGR2RGB)
+    img_enhanced = ben_graham_preprocessing(img_resized_bgr, is_bgr=True)
+    original = cropped_rgb
+
+    if use_v2:
+        # EfficientNetB3 includes internal Rescaling(1./255) -> expects [0, 255] float32
+        img_batch = np.expand_dims(cropped_rgb.astype(np.float32), axis=0)
+        display_preproc = img_enhanced.astype(np.float32) / 255.0
+    else:
+        display_preproc = img_enhanced.astype(np.float32) / 255.0
+        img_batch = np.expand_dims(display_preproc, axis=0)
+
+    return img_batch, original, display_preproc
 
 
 # Backward compatibility
@@ -1220,8 +1231,8 @@ def render_sidebar():
             <div class="v2-badge">
                 <span style="font-size:1.15rem;">🚀</span>
                 <div>
-                    <div>Model v2 available</div>
-                    <div style="font-size:0.7rem;color:rgba(255,255,255,0.65);font-weight:400;">Ordinal loss & higher QWK</div>
+                    <div>Model v2 Active</div>
+                    <div style="font-size:0.7rem;color:rgba(255,255,255,0.72);font-weight:400;">81.7% Acc • 0.897 QWK • 0.945 AUC</div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1259,12 +1270,12 @@ def render_sidebar():
         """, unsafe_allow_html=True)
 
         stats = [
-            ("Architecture","EfficientNetB3"),
-            ("Parameters","11.7M"),
+            ("Architecture","EfficientNetB3 v2"),
+            ("Parameters","11.2M"),
             ("Input Size","224 × 224"),
-            ("Classes","5 DR Grades"),
-            ("Val Accuracy","53.6%"),
-            ("AUC-ROC","0.806"),
+            ("Test Accuracy","81.74%"),
+            ("QWK Score","0.8974"),
+            ("Macro AUC","0.9453"),
             ("Dataset","APTOS 2019"),
             ("Framework","TensorFlow 2.15"),
         ]
@@ -1341,20 +1352,20 @@ def main():
     st.markdown("""
     <div class="stats-row">
         <div class="stat-card" style="--bar-color:linear-gradient(90deg,#38bdf8,#818cf8);--glow-color:rgba(56,189,248,0.12);--val-color:#38bdf8;">
-            <div class="stat-value">53.6%</div>
-            <div class="stat-label">Val Accuracy</div>
+            <div class="stat-value">81.7%</div>
+            <div class="stat-label">Test Accuracy</div>
         </div>
         <div class="stat-card" style="--bar-color:linear-gradient(90deg,#00e5a0,#38bdf8);--glow-color:rgba(0,229,160,0.1);--val-color:#00e5a0;">
-            <div class="stat-value">0.806</div>
-            <div class="stat-label">AUC-ROC</div>
+            <div class="stat-value">0.897</div>
+            <div class="stat-label">QWK Score</div>
         </div>
         <div class="stat-card" style="--bar-color:linear-gradient(90deg,#818cf8,#bf5af2);--glow-color:rgba(129,140,248,0.1);--val-color:#818cf8;">
-            <div class="stat-value">11.7M</div>
-            <div class="stat-label">Parameters</div>
+            <div class="stat-value">0.945</div>
+            <div class="stat-label">Macro AUC-ROC</div>
         </div>
         <div class="stat-card" style="--bar-color:linear-gradient(90deg,#ffd60a,#ff6b35);--glow-color:rgba(255,214,10,0.1);--val-color:#ffd60a;">
             <div class="stat-value">2,930</div>
-            <div class="stat-label">Training Images</div>
+            <div class="stat-label">APTOS Images</div>
         </div>
         <div class="stat-card" style="--bar-color:linear-gradient(90deg,#bf5af2,#ff2d55);--glow-color:rgba(191,90,242,0.1);--val-color:#bf5af2;">
             <div class="stat-value">5</div>
@@ -1376,7 +1387,12 @@ def main():
     # TAB 1 — DETECTION (Batch Upload + Demo Samples + TTA + Warning)
     # ═══════════════════════════════════════════════════════════════
     with tab1:
-        model = load_trained_model(MODEL_PATH)
+        active_model_path = (
+            V2_MODEL_PATH if os.path.exists(V2_MODEL_PATH)
+            else (V2_MODEL_ALT_PATH if os.path.exists(V2_MODEL_ALT_PATH) else MODEL_PATH)
+        )
+        using_v2 = (active_model_path != MODEL_PATH)
+        model = load_trained_model(active_model_path)
 
         if model is None:
             st.markdown("""
@@ -1520,10 +1536,16 @@ def main():
                 key_id = item["key_id"]
 
                 try:
-                    img_batch, original_display, img_float = preprocess_image_input(item_src)
+                    img_batch, original_display, img_float = preprocess_image_input(item_src, use_v2=using_v2)
                 except Exception as prep_err:
                     st.error(f"Error preprocessing image '{item_name}': {prep_err}")
                     continue
+
+                # Image quality / darkness check
+                gray_chk = cv2.cvtColor(original_display, cv2.COLOR_RGB2GRAY)
+                mean_brightness = float(gray_chk.mean())
+                fundus_ratio = float((gray_chk > 10).mean())
+                is_too_dark = (mean_brightness < 12.0 or fundus_ratio < 0.15)
 
                 # Run inference
                 if model is not None:
@@ -1560,6 +1582,18 @@ def main():
                 expander_title = f"{info['emoji']} [{item_idx + 1}/{total_items}] {item_name} — {info['name']} ({confidence * 100:.1f}%)"
                 with st.expander(expander_title, expanded=(total_items == 1 or item_idx == 0)):
 
+                    # Image Quality / Darkness Warning
+                    if is_too_dark:
+                        st.markdown(f"""
+                        <div class="conf-warning-banner">
+                            <span>🌑</span>
+                            <div>
+                                <strong>Image too dark or invalid fundus photo</strong> (mean brightness {mean_brightness:.1f}/255, visible retina {fundus_ratio*100:.1f}%).
+                                Predictions on underexposed or blank images are unreliable — please upload a well-lit retinal fundus scan.
+                            </div>
+                        </div>
+                        """, unsafe_allow_html=True)
+
                     # Low Confidence Warning Banner (< 55%)
                     if confidence < 0.55:
                         st.markdown(f"""
@@ -1582,23 +1616,29 @@ def main():
 
                     col1, col2, col3 = st.columns(3)
                     with col1:
-                        st.markdown('<div class="img-display-card"><div class="img-display-label">📷 Original Fundus</div>', unsafe_allow_html=True)
-                        st.image(original_display, use_column_width=True)
+                        st.markdown('<div class="img-display-card"><div class="img-display-label">📷 Original (Cropped RGB)</div>', unsafe_allow_html=True)
+                        st.image(original_display, width="stretch")
                         st.markdown('</div>', unsafe_allow_html=True)
                     with col2:
-                        st.markdown('<div class="img-display-card"><div class="img-display-label">⚗️ Preprocessed (Graham)</div>', unsafe_allow_html=True)
-                        st.image(img_float, use_column_width=True)
+                        st.markdown('<div class="img-display-card"><div class="img-display-label">⚗️ Contrast Preview (Ben Graham)</div>', unsafe_allow_html=True)
+                        st.image(img_float, width="stretch")
                         st.markdown('</div>', unsafe_allow_html=True)
 
-                    # Grad-CAM heatmap
+                    # Grad-CAM heatmap (masked to retinal fundus region)
                     if model is not None:
                         try:
                             gradcam = GradCAM(model)
                             heatmap = gradcam.compute_heatmap(img_batch, class_idx=pred_class)
-                            overlay = gradcam.overlay_heatmap(heatmap, original_display, alpha=0.45)
+                            hm_up = np.clip(cv2.resize(heatmap, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_CUBIC), 0, 1)
+                            fundus_mask = (gray_chk > 8).astype(np.float32)
+                            hm_masked = hm_up * fundus_mask
+                            if hm_masked.max() > 1e-6:
+                                hm_masked = hm_masked / hm_masked.max()
+                            overlay = gradcam.overlay_heatmap(hm_masked, original_display, alpha=0.45)
+                            overlay = (overlay * fundus_mask[..., None]).astype(np.uint8)
                             with col3:
                                 st.markdown('<div class="img-display-card"><div class="img-display-label">🔥 Grad-CAM Attention</div>', unsafe_allow_html=True)
-                                st.image(overlay, use_column_width=True)
+                                st.image(overlay, width="stretch")
                                 st.markdown('</div>', unsafe_allow_html=True)
                         except Exception:
                             with col3:
@@ -2047,27 +2087,27 @@ def main():
         </div>
         """, unsafe_allow_html=True)
 
-        # Top benchmark metric cards
+        # Top benchmark metric cards (v2 measured results on held-out test set)
         st.markdown("""
         <div class="stats-row">
-            <div class="stat-card" style="--bar-color:linear-gradient(90deg,#ffd60a,#ff6b35);--glow-color:rgba(255,214,10,0.15);--val-color:#ffd60a;">
-                <div class="stat-value">0.14</div>
-                <div class="stat-label">QWK Score (v1 Baseline)</div>
-            </div>
             <div class="stat-card" style="--bar-color:linear-gradient(90deg,#00e5a0,#38bdf8);--glow-color:rgba(0,229,160,0.15);--val-color:#00e5a0;">
-                <div class="stat-value">53.6%</div>
-                <div class="stat-label">Validation Accuracy</div>
+                <div class="stat-value">0.8974</div>
+                <div class="stat-label">QWK Score (v2 + TTA)</div>
             </div>
             <div class="stat-card" style="--bar-color:linear-gradient(90deg,#38bdf8,#818cf8);--glow-color:rgba(56,189,248,0.15);--val-color:#38bdf8;">
-                <div class="stat-value">0.806</div>
-                <div class="stat-label">Macro AUC-ROC</div>
+                <div class="stat-value">81.74%</div>
+                <div class="stat-label">Test Accuracy (+29.1%)</div>
             </div>
             <div class="stat-card" style="--bar-color:linear-gradient(90deg,#818cf8,#bf5af2);--glow-color:rgba(129,140,248,0.15);--val-color:#818cf8;">
-                <div class="stat-value">0.75+</div>
-                <div class="stat-label">Target QWK (Model v2)</div>
+                <div class="stat-value">0.9453</div>
+                <div class="stat-label">Macro AUC-ROC</div>
+            </div>
+            <div class="stat-card" style="--bar-color:linear-gradient(90deg,#ffd60a,#ff6b35);--glow-color:rgba(255,214,10,0.15);--val-color:#ffd60a;">
+                <div class="stat-value">52.6%→81.7%</div>
+                <div class="stat-label">v1 → v2 Jump</div>
             </div>
             <div class="stat-card" style="--bar-color:linear-gradient(90deg,#bf5af2,#ff2d55);--glow-color:rgba(191,90,242,0.15);--val-color:#bf5af2;">
-                <div class="stat-value">733</div>
+                <div class="stat-value">586</div>
                 <div class="stat-label">Hold-out Test Set</div>
             </div>
         </div>
@@ -2079,7 +2119,7 @@ def main():
             st.markdown("""
             <div class="sec-hdr" style="margin-top:0.5rem;">
                 <div class="sec-hdr-icon">🎯</div>
-                <h3>Per-Class Performance Matrix</h3>
+                <h3>Per-Class Performance Matrix (v2 + 5x TTA)</h3>
             </div>
             <table class="eval-table">
                 <thead>
@@ -2089,49 +2129,49 @@ def main():
                         <th>Precision</th>
                         <th>Recall</th>
                         <th>F1-Score</th>
-                        <th>Status / Insight</th>
+                        <th>Support</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr>
                         <td><span style="color:#00e5a0;font-weight:700;">Grade 0</span></td>
                         <td>No DR</td>
-                        <td>0.62</td>
-                        <td>0.74</td>
-                        <td>0.67</td>
-                        <td>High sensitivity on healthy retina</td>
+                        <td>0.9618</td>
+                        <td>0.9685</td>
+                        <td>0.9652</td>
+                        <td>286</td>
                     </tr>
                     <tr>
                         <td><span style="color:#ffd60a;font-weight:700;">Grade 1</span></td>
                         <td>Mild NPDR</td>
-                        <td>0.28</td>
-                        <td>0.18</td>
-                        <td>0.22</td>
-                        <td>Challenging subtle microaneurysms</td>
+                        <td>0.5769</td>
+                        <td>0.5000</td>
+                        <td>0.5357</td>
+                        <td>60</td>
                     </tr>
                     <tr>
                         <td><span style="color:#ff6b35;font-weight:700;">Grade 2</span></td>
                         <td>Moderate NPDR</td>
-                        <td>0.49</td>
-                        <td>0.51</td>
-                        <td>0.50</td>
-                        <td>Balanced exudate detection</td>
+                        <td>0.7500</td>
+                        <td>0.8519</td>
+                        <td>0.7977</td>
+                        <td>162</td>
                     </tr>
                     <tr>
                         <td><span style="color:#ff2d55;font-weight:700;">Grade 3</span></td>
                         <td>Severe NPDR</td>
-                        <td>0.21</td>
-                        <td>0.15</td>
-                        <td>0.17</td>
-                        <td>Low sample count in APTOS test split</td>
+                        <td>0.4333</td>
+                        <td>0.4194</td>
+                        <td>0.4262</td>
+                        <td>31</td>
                     </tr>
                     <tr>
                         <td><span style="color:#bf5af2;font-weight:700;">Grade 4</span></td>
                         <td>Proliferative DR</td>
-                        <td>0.35</td>
-                        <td>0.32</td>
-                        <td>0.33</td>
-                        <td>Improving significantly with v2 loss</td>
+                        <td>0.6562</td>
+                        <td>0.4468</td>
+                        <td>0.5316</td>
+                        <td>47</td>
                     </tr>
                 </tbody>
             </table>
@@ -2157,9 +2197,8 @@ def main():
                     w_{i,j} = (i - j)^2 / (N - 1)^2
                 </div>
                 <p>
-                    A mistake spanning 4 grades carries <strong>16× the penalty</strong> of a single-grade shift.
-                    Current v1 baseline achieves <strong style="color:#ffd60a;">QWK = 0.14</strong>, while the upcoming v2 architecture with
-                    ordinal focal loss and 384x384 resolution is projected to exceed <strong style="color:#00e5a0;">0.75+</strong>.
+                    Fixing the double-rescaling bug (<code>[0, 255]</code> EfficientNet input) and properly unfreezing top backbone layers
+                    improved QWK from <strong style="color:#ffd60a;">0.1403 (v1)</strong> to <strong style="color:#00e5a0;">0.8974 (v2 + 5x TTA)</strong>.
                 </p>
             </div>
             """, unsafe_allow_html=True)
@@ -2172,44 +2211,44 @@ def main():
         </div>
         """, unsafe_allow_html=True)
 
-        # Candidate plot locations
-        cm_candidates = [
-            os.path.join(EVAL_DIR, "confusion_matrix.png"),
-            os.path.join(MODELS_DIR, "confusion_matrix.png")
-        ]
-        roc_candidates = [
-            os.path.join(EVAL_DIR, "roc_curves.png"),
-            os.path.join(MODELS_DIR, "roc_curves.png")
-        ]
-        history_candidates = [
-            os.path.join(EVAL_DIR, "training_history.png"),
-            os.path.join(MODELS_DIR, "training_history.png"),
-            os.path.join(MODELS_DIR, "efficientnet_phase1_history.png")
-        ]
+        cm_file = next((p for p in [os.path.join(EVAL_DIR, "confusion_matrix.png"), os.path.join(MODELS_DIR, "confusion_matrix.png")] if os.path.exists(p)), None)
+        roc_file = next((p for p in [os.path.join(EVAL_DIR, "roc_curves.png"), os.path.join(MODELS_DIR, "roc_curves.png")] if os.path.exists(p)), None)
+        pc_file = os.path.join(EVAL_DIR, "per_class_metrics.png") if os.path.exists(os.path.join(EVAL_DIR, "per_class_metrics.png")) else None
+        history_file = next((p for p in [os.path.join(EVAL_DIR, "training_history.png"), os.path.join(MODELS_DIR, "training_history.png"), os.path.join(MODELS_DIR, "efficientnet_phase1_history.png")] if os.path.exists(p)), None)
+        gc_file = os.path.join(EVAL_DIR, "gradcam_sample.png") if os.path.exists(os.path.join(EVAL_DIR, "gradcam_sample.png")) else None
 
-        cm_file = next((p for p in cm_candidates if os.path.exists(p)), None)
-        roc_file = next((p for p in roc_candidates if os.path.exists(p)), None)
-        history_file = next((p for p in history_candidates if os.path.exists(p)), None)
-
-        has_any_plot = cm_file or roc_file or history_file
+        has_any_plot = cm_file or roc_file or history_file or pc_file or gc_file
 
         if has_any_plot:
             col_p1, col_p2 = st.columns(2)
             if cm_file:
                 with col_p1:
                     st.markdown('<div class="img-display-card"><div class="img-display-label">📊 Confusion Matrix</div>', unsafe_allow_html=True)
-                    st.image(cm_file, use_column_width=True)
+                    st.image(cm_file, width="stretch")
                     st.markdown('</div>', unsafe_allow_html=True)
 
             if roc_file:
                 with col_p2:
                     st.markdown('<div class="img-display-card"><div class="img-display-label">📈 Multiclass ROC Curves</div>', unsafe_allow_html=True)
-                    st.image(roc_file, use_column_width=True)
+                    st.image(roc_file, width="stretch")
+                    st.markdown('</div>', unsafe_allow_html=True)
+
+            col_p3, col_p4 = st.columns(2)
+            if pc_file:
+                with col_p3:
+                    st.markdown('<div class="img-display-card" style="margin-top:1rem;"><div class="img-display-label">🎯 Per-Class Precision / Recall / F1</div>', unsafe_allow_html=True)
+                    st.image(pc_file, width="stretch")
                     st.markdown('</div>', unsafe_allow_html=True)
 
             if history_file:
-                st.markdown('<div class="img-display-card" style="margin-top:1rem;"><div class="img-display-label">📉 Training & Validation Dynamics</div>', unsafe_allow_html=True)
-                st.image(history_file, use_column_width=True)
+                with col_p4:
+                    st.markdown('<div class="img-display-card" style="margin-top:1rem;"><div class="img-display-label">📉 Training & Validation Dynamics</div>', unsafe_allow_html=True)
+                    st.image(history_file, width="stretch")
+                    st.markdown('</div>', unsafe_allow_html=True)
+
+            if gc_file:
+                st.markdown('<div class="img-display-card" style="margin-top:1rem;"><div class="img-display-label">🔥 Grad-CAM Explainability Gallery (Moderate / Proliferative / Severe DR)</div>', unsafe_allow_html=True)
+                st.image(gc_file, width="stretch")
                 st.markdown('</div>', unsafe_allow_html=True)
 
         else:
